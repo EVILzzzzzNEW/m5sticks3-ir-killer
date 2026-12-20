@@ -1,10 +1,30 @@
 #include <M5Unified.h>
 #include <IRremoteESP8266.h>
 #include <IRsend.h>
+#include <ir_Daikin.h>
+#include <ir_Mitsubishi.h>
+#include <ir_Panasonic.h>
+#include <ir_LG.h>
+#include <ir_Samsung.h>
+#include <ir_Gree.h>
+#include <ir_Toshiba.h>
+#include <ir_Midea.h>
 
 // Пин встроенного ИК-передатчика (для M5StickS3 это обычно GPIO 46; для StickC Plus2 — GPIO 19)
 const uint16_t kIrLedPin = 46;
 IRsend irsend(kIrLedPin);
+
+// ===== СИНЕ-ЧЁРНАЯ ПАЛИТРА FLASH =====
+constexpr uint16_t COL_BG          = 0x0842; // Почти чёрный с холодным оттенком
+constexpr uint16_t COL_HEADER      = 0x08E5; // Тёмно-синяя шапка
+constexpr uint16_t COL_CARD        = 0x10A6; // Фон невыбранной карточки
+constexpr uint16_t COL_CARD_ACTIVE = 0x02B3; // Глубокий синий (выбранная карточка)
+constexpr uint16_t COL_ACCENT      = 0x055F; // Яркий электрик-синий акцент
+constexpr uint16_t COL_ACCENT_SOFT = 0x3DDF; // Светло-голубой текст/рамка
+constexpr uint16_t COL_BORDER      = 0x2148; // Тонкая рамка
+constexpr uint16_t COL_TEXT        = 0xFFFF; // Белый
+constexpr uint16_t COL_MUTED       = 0x84B3; // Серо-голубой для подписей
+constexpr uint16_t COL_OK          = 0x07E8; // Зелёный (успех)
 
 struct IRCode {
   decode_type_t protocol;
@@ -20,16 +40,16 @@ struct Brand {
 
 // ===== БАЗА КОДОВ ДЛЯ ТЕЛЕВИЗОРОВ =====
 const IRCode tv_samsung[] = {
-  {SAMSUNG, 0xE0E040BF, 32}, // Power
-  {SAMSUNG, 0xE0E019E6, 32}, // Power Off
+  {SAMSUNG, 0xE0E040BF, 32},
+  {SAMSUNG, 0xE0E019E6, 32},
 };
 const IRCode tv_lg[] = {
-  {NEC, 0x20DF10EF, 32}, // Power
-  {NEC, 0x20DFA35C, 32}, // Power Off
+  {NEC, 0x20DF10EF, 32},
+  {NEC, 0x20DFA35C, 32},
 };
 const IRCode tv_sony[] = {
-  {SONY, 0xA90, 12}, // Power 12-bit
-  {SONY, 0xF50, 12}, // Power Off
+  {SONY, 0xA90, 12},
+  {SONY, 0xF50, 12},
   {SONY, 0x2E90, 15},
 };
 const IRCode tv_panasonic[] = {
@@ -72,8 +92,8 @@ const int TV_COUNT = sizeof(TV_BRANDS) / sizeof(Brand);
 
 // ===== БАЗА КОДОВ ДЛЯ ПРОЕКТОРОВ =====
 const IRCode proj_epson[] = {
-  {NEC, 0xC1AA09F6, 32}, // Power
-  {NEC, 0xC1AA49B6, 32}, // Power Off
+  {NEC, 0xC1AA09F6, 32},
+  {NEC, 0xC1AA49B6, 32},
 };
 const IRCode proj_benq[] = {
   {NEC, 0x000CE21D, 32},
@@ -113,13 +133,133 @@ const Brand PROJ_BRANDS[] = {
 };
 const int PROJ_COUNT = sizeof(PROJ_BRANDS) / sizeof(Brand);
 
+// ===== СПИСОК БРЕНДОВ КОНДИЦИОНЕРОВ =====
+const char* AC_BRANDS[] = {
+  "Daikin",
+  "Mitsubishi",
+  "Panasonic",
+  "LG",
+  "Samsung",
+  "Gree",
+  "Toshiba",
+  "Midea",
+  "ALL ACs"
+};
+const int AC_COUNT = sizeof(AC_BRANDS) / sizeof(AC_BRANDS[0]);
+
 // ===== СОСТОЯНИЕ МЕНЮ =====
 enum ScreenState { MENU_CATEGORY, MENU_BRAND, SCREEN_READY };
 ScreenState state = MENU_CATEGORY;
 
-int categoryIdx = 0; // 0 = TV, 1 = Projector
+int categoryIdx = 0; // 0 = TV, 1 = Projector, 2 = AC
 int brandIdx = 0;
-bool sending = false;
+
+const char* getCategoryName(int idx) {
+  if (idx == 0) return "TV";
+  if (idx == 1) return "PROJECTOR";
+  return "AC";
+}
+
+const char* getCategorySub(int idx) {
+  if (idx == 0) return "10 brands";
+  if (idx == 1) return "9 brands";
+  return "9 brands";
+}
+
+int getBrandCount() {
+  if (categoryIdx == 0) return TV_COUNT;
+  if (categoryIdx == 1) return PROJ_COUNT;
+  return AC_COUNT;
+}
+
+const char* getBrandName(int idx) {
+  if (categoryIdx == 0) return TV_BRANDS[idx].name;
+  if (categoryIdx == 1) return PROJ_BRANDS[idx].name;
+  return AC_BRANDS[idx];
+}
+
+void drawBootSplash() {
+  int w = M5.Display.width();
+  int h = M5.Display.height();
+
+  M5.Display.fillScreen(COL_BG);
+
+  // Небольшая синяя полоса сверху и снизу
+  M5.Display.fillRect(0, 0, w, 3, COL_ACCENT);
+  M5.Display.fillRect(0, h - 3, w, 3, COL_ACCENT);
+
+  M5.Display.setTextDatum(MC_DATUM);
+  M5.Display.setTextColor(COL_ACCENT_SOFT, COL_BG);
+  M5.Display.setTextSize(3);
+  M5.Display.drawString("FLASH", w / 2, h / 2 - 10);
+
+  M5.Display.setTextColor(COL_MUTED, COL_BG);
+  M5.Display.setTextSize(1);
+  M5.Display.drawString("IR CONTROLLER", w / 2, h / 2 + 18);
+
+  // Анимация полоски загрузки
+  int barW = 120;
+  int barX = (w - barW) / 2;
+  int barY = h / 2 + 34;
+  M5.Display.drawRoundRect(barX, barY, barW, 6, 3, COL_BORDER);
+  for (int i = 0; i <= barW - 4; i += 6) {
+    M5.Display.fillRoundRect(barX + 2, barY + 2, i, 2, 1, COL_ACCENT);
+    delay(18);
+  }
+  delay(220);
+  M5.Display.setTextDatum(TL_DATUM);
+}
+
+void drawHeader(const char* rightLabel) {
+  int w = M5.Display.width();
+  M5.Display.fillRect(0, 0, w, 24, COL_HEADER);
+  M5.Display.drawFastHLine(0, 24, w, COL_ACCENT);
+
+  // Логотип слева
+  M5.Display.fillCircle(12, 12, 3, COL_ACCENT);
+  M5.Display.setTextSize(1);
+  M5.Display.setTextDatum(ML_DATUM);
+  M5.Display.setTextColor(COL_TEXT, COL_HEADER);
+  M5.Display.drawString("FLASH", 20, 12);
+
+  // Правый текст + батарея
+  int bat = M5.Power.getBatteryLevel();
+  String status = String(rightLabel);
+  if (bat >= 0 && bat <= 100) {
+    status += "  " + String(bat) + "%";
+  }
+  M5.Display.setTextDatum(MR_DATUM);
+  M5.Display.setTextColor(COL_ACCENT_SOFT, COL_HEADER);
+  M5.Display.drawString(status, w - 8, 12);
+  M5.Display.setTextDatum(TL_DATUM);
+}
+
+void drawFooter(const char* hint) {
+  int w = M5.Display.width();
+  int h = M5.Display.height();
+  M5.Display.fillRect(0, h - 18, w, 18, COL_HEADER);
+  M5.Display.drawFastHLine(0, h - 18, w, COL_BORDER);
+
+  M5.Display.setTextDatum(MC_DATUM);
+  M5.Display.setTextSize(1);
+  M5.Display.setTextColor(COL_MUTED, COL_HEADER);
+  M5.Display.drawString(hint, w / 2, h - 9);
+  M5.Display.setTextDatum(TL_DATUM);
+}
+
+void drawProgressBar(int current, int total) {
+  int w = M5.Display.width();
+  int barW = w - 28;
+  int barX = 14;
+  int barY = 104;
+  int fillW = (total > 0) ? (barW - 4) * current / total : barW - 4;
+
+  M5.Display.fillRoundRect(barX, barY, barW, 8, 4, COL_CARD);
+  M5.Display.drawRoundRect(barX, barY, barW, 8, 4, COL_ACCENT_SOFT);
+  if (fillW > 0) {
+    M5.Display.fillRoundRect(barX + 2, barY + 2, fillW, 4, 2, COL_ACCENT);
+  }
+}
 
 void sendSingleCode(const IRCode& c) {
   switch (c.protocol) {
@@ -135,119 +275,172 @@ void sendSingleCode(const IRCode& c) {
   delay(80);
 }
 
-void sendBrandPowerOff(const Brand* list, int count, int idx) {
-  M5.Display.fillRect(0, 95, M5.Display.width(), 40, TFT_BLACK);
-  M5.Display.setTextColor(TFT_ORANGE, TFT_BLACK);
-  M5.Display.setTextSize(2);
-  M5.Display.setCursor(15, 100);
-  M5.Display.println("SENDING...");
-
-  if (list[idx].codes == nullptr) {
-    // Режим ALL — отправляем все бренды из категории
-    for (int i = 0; i < count - 1; i++) {
-      for (int j = 0; j < list[i].count; j++) {
-        sendSingleCode(list[i].codes[j]);
-      }
-    }
-  } else {
-    // Отправляем коды выбранного бренда (2 раза для надёжности)
-    for (int r = 0; r < 2; r++) {
-      for (int j = 0; j < list[idx].count; j++) {
-        sendSingleCode(list[idx].codes[j]);
-      }
-    }
+void sendACOffSingle(int idx) {
+  switch (idx) {
+    case 0: { IRDaikinESP ac(kIrLedPin); ac.begin(); ac.off(); ac.send(); break; }
+    case 1: { IRMitsubishiAC ac(kIrLedPin); ac.begin(); ac.off(); ac.send(); break; }
+    case 2: { IRPanasonicAc ac(kIrLedPin); ac.begin(); ac.off(); ac.send(); break; }
+    case 3: { IRLgAc ac(kIrLedPin); ac.begin(); ac.off(); ac.send(); break; }
+    case 4: { IRSamsungAc ac(kIrLedPin); ac.begin(); ac.off(); ac.send(); break; }
+    case 5: { IRGreeAC ac(kIrLedPin); ac.begin(); ac.off(); ac.send(); break; }
+    case 6: { IRToshibaAC ac(kIrLedPin); ac.begin(); ac.off(); ac.send(); break; }
+    case 7: { IRMideaAC ac(kIrLedPin); ac.begin(); ac.off(); ac.send(); break; }
+    default: break;
   }
-
-  M5.Display.fillRect(0, 95, M5.Display.width(), 40, TFT_BLACK);
-  M5.Display.setTextColor(TFT_GREEN, TFT_BLACK);
-  M5.Display.setTextSize(2);
-  M5.Display.setCursor(15, 100);
-  M5.Display.println("SENT!");
-  delay(600);
+  delay(120);
 }
 
-void drawUI() {
-  M5.Display.fillScreen(TFT_BLACK);
+void sendPowerOff() {
+  int w = M5.Display.width();
+  M5.Display.fillRoundRect(14, 62, w - 28, 36, 8, COL_CARD_ACTIVE);
+  M5.Display.drawRoundRect(14, 62, w - 28, 36, 8, COL_ACCENT);
+  M5.Display.setTextDatum(MC_DATUM);
+  M5.Display.setTextSize(2);
+  M5.Display.setTextColor(COL_TEXT, COL_CARD_ACTIVE);
+  M5.Display.drawString("SENDING...", w / 2, 80);
+  M5.Display.setTextDatum(TL_DATUM);
 
-  if (state == MENU_CATEGORY) {
-    M5.Display.setTextSize(2);
-    M5.Display.setTextColor(TFT_CYAN, TFT_BLACK);
-    M5.Display.setCursor(10, 8);
-    M5.Display.println("IR REMOTE");
-
-    const char* cats[2] = {"TV", "PROJECTOR"};
-    for (int i = 0; i < 2; i++) {
-      int y = 45 + i * 36;
-      if (i == categoryIdx) {
-        M5.Display.fillRoundRect(10, y, 220, 30, 6, TFT_DARKGREEN);
-        M5.Display.setTextColor(TFT_WHITE, TFT_DARKGREEN);
-      } else {
-        M5.Display.drawRoundRect(10, y, 220, 30, 6, TFT_DARKGREY);
-        M5.Display.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+  if (categoryIdx == 2) {
+    if (brandIdx == AC_COUNT - 1) {
+      int total = AC_COUNT - 1;
+      for (int i = 0; i < total; i++) {
+        sendACOffSingle(i);
+        drawProgressBar(i + 1, total);
       }
-      M5.Display.setTextSize(2);
-      M5.Display.setCursor(22, y + 7);
-      M5.Display.println(cats[i]);
+    } else {
+      sendACOffSingle(brandIdx);
+      drawProgressBar(1, 2);
+      sendACOffSingle(brandIdx);
+      drawProgressBar(2, 2);
     }
-    M5.Display.setTextSize(1);
-    M5.Display.setTextColor(TFT_DARKGREY, TFT_BLACK);
-    M5.Display.setCursor(10, 122);
-    M5.Display.println("BtnB: Move  |  BtnA: Select");
-  }
-  else if (state == MENU_BRAND) {
+  } else {
     const Brand* list = (categoryIdx == 0) ? TV_BRANDS : PROJ_BRANDS;
     int count = (categoryIdx == 0) ? TV_COUNT : PROJ_COUNT;
 
-    M5.Display.setTextSize(1);
-    M5.Display.setTextColor(TFT_YELLOW, TFT_BLACK);
-    M5.Display.setCursor(10, 8);
-    M5.Display.println(categoryIdx == 0 ? "CATEGORY: TV" : "CATEGORY: PROJECTOR");
-
-    // Показываем 3 пункта (текущий по центру)
-    for (int offset = -1; offset <= 1; offset++) {
-      int idx = (brandIdx + offset + count) % count;
-      int y = 55 + offset * 28;
-      if (offset == 0) {
-        M5.Display.fillRoundRect(10, y - 3, 220, 26, 5, TFT_NAVY);
-        M5.Display.setTextColor(TFT_WHITE, TFT_NAVY);
-        M5.Display.setTextSize(2);
-        M5.Display.setCursor(20, y);
-        M5.Display.println(list[idx].name);
-      } else {
-        M5.Display.setTextColor(TFT_DARKGREY, TFT_BLACK);
-        M5.Display.setTextSize(1);
-        M5.Display.setCursor(25, y + 6);
-        M5.Display.println(list[idx].name);
+    if (list[brandIdx].codes == nullptr) {
+      int total = count - 1;
+      for (int i = 0; i < total; i++) {
+        for (int j = 0; j < list[i].count; j++) {
+          sendSingleCode(list[i].codes[j]);
+        }
+        drawProgressBar(i + 1, total);
+      }
+    } else {
+      int totalSteps = list[brandIdx].count * 2;
+      int step = 0;
+      for (int r = 0; r < 2; r++) {
+        for (int j = 0; j < list[brandIdx].count; j++) {
+          sendSingleCode(list[brandIdx].codes[j]);
+          step++;
+          drawProgressBar(step, totalSteps);
+        }
       }
     }
-    M5.Display.setTextSize(1);
-    M5.Display.setTextColor(TFT_DARKGREY, TFT_BLACK);
-    M5.Display.setCursor(10, 122);
-    M5.Display.println("BtnB: Next  BtnA: OK  HoldB: Back");
+  }
+
+  irsend.begin();
+
+  M5.Display.fillRoundRect(14, 62, w - 28, 36, 8, 0x0320);
+  M5.Display.drawRoundRect(14, 62, w - 28, 36, 8, COL_OK);
+  M5.Display.setTextDatum(MC_DATUM);
+  M5.Display.setTextSize(2);
+  M5.Display.setTextColor(COL_TEXT, 0x0320);
+  M5.Display.drawString("SENT!", w / 2, 80);
+  M5.Display.setTextDatum(TL_DATUM);
+  delay(550);
+}
+
+void drawUI() {
+  int w = M5.Display.width();
+  M5.Display.fillScreen(COL_BG);
+
+  if (state == MENU_CATEGORY) {
+    drawHeader("MENU");
+
+    for (int i = 0; i < 3; i++) {
+      int y = 31 + i * 27;
+      bool active = (i == categoryIdx);
+      uint16_t bg = active ? COL_CARD_ACTIVE : COL_CARD;
+      uint16_t br = active ? COL_ACCENT : COL_BORDER;
+
+      M5.Display.fillRoundRect(10, y, w - 20, 23, 6, bg);
+      M5.Display.drawRoundRect(10, y, w - 20, 23, 6, br);
+      if (active) {
+        M5.Display.fillRoundRect(13, y + 4, 4, 15, 2, COL_ACCENT);
+      }
+
+      M5.Display.setTextDatum(ML_DATUM);
+      M5.Display.setTextSize(2);
+      M5.Display.setTextColor(active ? COL_TEXT : COL_MUTED, bg);
+      M5.Display.drawString(getCategoryName(i), 24, y + 12);
+
+      M5.Display.setTextDatum(MR_DATUM);
+      M5.Display.setTextSize(1);
+      M5.Display.setTextColor(active ? COL_ACCENT_SOFT : COL_MUTED, bg);
+      M5.Display.drawString(getCategorySub(i), w - 18, y + 12);
+    }
+    M5.Display.setTextDatum(TL_DATUM);
+    drawFooter("BtnB: Move  |  BtnA: Select");
+  }
+  else if (state == MENU_BRAND) {
+    int count = getBrandCount();
+    char pos[16];
+    snprintf(pos, sizeof(pos), "%s %d/%d", getCategoryName(categoryIdx), brandIdx + 1, count);
+    drawHeader(pos);
+
+    int listW = w - 26;
+    for (int offset = -1; offset <= 1; offset++) {
+      int idx = (brandIdx + offset + count) % count;
+      if (offset == 0) {
+        int y = 55;
+        M5.Display.fillRoundRect(10, y, listW, 28, 7, COL_CARD_ACTIVE);
+        M5.Display.drawRoundRect(10, y, listW, 28, 7, COL_ACCENT);
+        M5.Display.fillRoundRect(13, y + 5, 4, 18, 2, COL_ACCENT_SOFT);
+
+        M5.Display.setTextDatum(ML_DATUM);
+        M5.Display.setTextSize(2);
+        M5.Display.setTextColor(COL_TEXT, COL_CARD_ACTIVE);
+        M5.Display.drawString(getBrandName(idx), 24, y + 14);
+      } else {
+        int y = (offset < 0) ? 31 : 89;
+        M5.Display.fillRoundRect(14, y, listW - 8, 20, 5, COL_CARD);
+        M5.Display.setTextDatum(ML_DATUM);
+        M5.Display.setTextSize(1);
+        M5.Display.setTextColor(COL_MUTED, COL_CARD);
+        M5.Display.drawString(getBrandName(idx), 26, y + 10);
+      }
+    }
+
+    // Скроллбар справа
+    int trackX = w - 10;
+    int trackY = 32;
+    int trackH = 76;
+    M5.Display.fillRoundRect(trackX, trackY, 4, trackH, 2, COL_CARD);
+    int thumbH = max(14, trackH / count);
+    int thumbY = trackY + (trackH - thumbH) * brandIdx / max(1, count - 1);
+    M5.Display.fillRoundRect(trackX, thumbY, 4, thumbH, 2, COL_ACCENT);
+
+    M5.Display.setTextDatum(TL_DATUM);
+    drawFooter("BtnB: Next  A: OK  HoldB: Back");
   }
   else if (state == SCREEN_READY) {
-    const Brand* list = (categoryIdx == 0) ? TV_BRANDS : PROJ_BRANDS;
+    drawHeader(getCategoryName(categoryIdx));
 
-    M5.Display.setTextSize(1);
-    M5.Display.setTextColor(TFT_CYAN, TFT_BLACK);
-    M5.Display.setCursor(10, 10);
-    M5.Display.println(categoryIdx == 0 ? "TV" : "PROJECTOR");
-
+    // Карточка бренда
+    M5.Display.setTextDatum(MC_DATUM);
     M5.Display.setTextSize(2);
-    M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
-    M5.Display.setCursor(10, 32);
-    M5.Display.println(list[brandIdx].name);
+    M5.Display.setTextColor(COL_TEXT, COL_BG);
+    M5.Display.drawString(getBrandName(brandIdx), w / 2, 43);
 
-    M5.Display.fillRoundRect(10, 65, 220, 32, 6, TFT_RED);
-    M5.Display.setTextColor(TFT_WHITE, TFT_RED);
+    // Главная синяя кнопка OFF
+    M5.Display.fillRoundRect(14, 62, w - 28, 36, 8, COL_ACCENT);
+    M5.Display.drawRoundRect(14, 62, w - 28, 36, 8, COL_ACCENT_SOFT);
     M5.Display.setTextSize(2);
-    M5.Display.setCursor(32, 73);
-    M5.Display.println("[BtnA] OFF");
+    M5.Display.setTextColor(COL_BG, COL_ACCENT);
+    M5.Display.drawString("POWER OFF", w / 2, 80);
 
-    M5.Display.setTextSize(1);
-    M5.Display.setTextColor(TFT_DARKGREY, TFT_BLACK);
-    M5.Display.setCursor(10, 122);
-    M5.Display.println("Hold BtnB: Back to brands");
+    M5.Display.setTextDatum(TL_DATUM);
+    drawFooter("BtnA: Send  |  HoldB: Back");
   }
 }
 
@@ -255,9 +448,10 @@ void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
   M5.Display.setRotation(1);
-  M5.Display.setBrightness(100);
+  M5.Display.setBrightness(110);
 
   irsend.begin();
+  drawBootSplash();
   drawUI();
 }
 
@@ -280,11 +474,10 @@ void loop() {
   // Короткое нажатие боковой кнопки (BtnB) — переключение
   if (M5.BtnB.wasClicked()) {
     if (state == MENU_CATEGORY) {
-      categoryIdx = (categoryIdx + 1) % 2;
+      categoryIdx = (categoryIdx + 1) % 3;
       drawUI();
     } else if (state == MENU_BRAND) {
-      int count = (categoryIdx == 0) ? TV_COUNT : PROJ_COUNT;
-      brandIdx = (brandIdx + 1) % count;
+      brandIdx = (brandIdx + 1) % getBrandCount();
       drawUI();
     }
   }
@@ -299,9 +492,7 @@ void loop() {
       state = SCREEN_READY;
       drawUI();
     } else if (state == SCREEN_READY) {
-      const Brand* list = (categoryIdx == 0) ? TV_BRANDS : PROJ_BRANDS;
-      int count = (categoryIdx == 0) ? TV_COUNT : PROJ_COUNT;
-      sendBrandPowerOff(list, count, brandIdx);
+      sendPowerOff();
       drawUI();
     }
   }
