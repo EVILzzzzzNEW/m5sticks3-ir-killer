@@ -38,10 +38,8 @@ constexpr uint16_t COL_OK          = 0x07E8;
 // ===== НАВИГАЦИЯ (FLIPPER STYLE) =====
 enum ScreenState {
   MENU_MAIN,        // BLE / IR
-  // BLE
   MENU_BLE,         // Список устройств Apple
   SCREEN_BLE_RUN,   // Активная рассылка BLE
-  // IR
   MENU_IR_CAT,      // TV / PROJECTOR / AC
   MENU_IR_BRAND,    // Список брендов
   SCREEN_IR_READY   // Кнопка POWER OFF
@@ -557,4 +555,5 @@ void loop() {
   }
 
   // Главная лицевая кнопка (BtnA) — выбор / действие
-  if (M5.BtnA.wasPressed(
+  if (M5.BtnA.wasPressed()) {
+    if (stat
