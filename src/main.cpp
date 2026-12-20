@@ -1,8 +1,6 @@
 #include <M5Unified.h>
 #include <string>
 #include <WiFi.h>
-#include <DNSServer.h>
-#include <WebServer.h>
 #include <esp_wifi.h>
 
 // IR
@@ -41,7 +39,6 @@ constexpr uint16_t COL_OK          = 0x07E8;
 // ===== НАВИГАЦИЯ (FLIPPER STYLE) =====
 enum ScreenState {
   MENU_MAIN,        // BLE / IR / WI-FI
-  SCREEN_SAVER,     // Заставка Гроза (Flash)
   // BLE
   MENU_BLE,         // Список устройств Apple
   SCREEN_BLE_RUN,   // Активная рассылка BLE
@@ -50,9 +47,8 @@ enum ScreenState {
   MENU_IR_BRAND,    // Список брендов
   SCREEN_IR_READY,  // Кнопка POWER OFF
   // WI-FI
-  MENU_WIFI,        // Wi-Fi Spam / Wi-Fi Img
-  SCREEN_WIFI_SPAM, // 20 хотспотов
-  SCREEN_WIFI_IMG   // Free Wi-Fi + Страница с гориллой
+  MENU_WIFI_COUNT,  // Выбор количества хотспотов
+  SCREEN_WIFI_SPAM  // Активный спам
 };
 
 ScreenState state = MENU_MAIN;
@@ -60,12 +56,11 @@ int mainIdx = 0;    // 0 = BLE, 1 = IR, 2 = WI-FI
 int bleIdx = 0;
 int irCatIdx = 0;   // 0 = TV, 1 = PROJECTOR, 2 = AC
 int irBrandIdx = 0;
-int wifiIdx = 0;    // 0 = Wi-Fi Spam, 1 = Wi-Fi Img
 
-// Таймер неактивности (5 секунд)
-unsigned long lastActivityTime = 0;
-unsigned long lastSaverAnim = 0;
-int saverFrame = 0;
+// Варианты количества Wi-Fi хотспотов
+const int WIFI_COUNTS[] = {5, 10, 20, 30, 50, 100};
+const int WIFI_COUNTS_LEN = sizeof(WIFI_COUNTS) / sizeof(WIFI_COUNTS[0]);
+int wifiCountIdx = 2; // по умолчанию 20
 
 // ===== ДАННЫЕ BLE (APPLE CONTINUITY / PROXIMITY) =====
 struct BLEDevicePayload {
@@ -169,9 +164,7 @@ const char* AC_BRANDS[] = {
 };
 const int AC_COUNT = sizeof(AC_BRANDS) / sizeof(AC_BRANDS[0]);
 
-// ===== WI-FI СЕРВЕР И СПАМ =====
-DNSServer dnsServer;
-WebServer server(80);
+// ===== WI-FI СПАМ =====
 bool wifiActive = false;
 unsigned long lastWifiSpamTime = 0;
 int currentSpamSSID = 1;
@@ -193,7 +186,7 @@ uint8_t beaconPacket[128] = {
 };
 
 void sendBeaconSSID(const char* ssid, int channel, int index) {
-  uint8_t mac[6] = {0x24, 0x0A, 0xC4, 0x88, (uint8_t)(0x10 + index), (uint8_t)(0x20 + index)};
+  uint8_t mac[6] = {0x24, 0x0A, 0xC4, 0x88, (uint8_t)(0x10 + (index / 256)), (uint8_t)(index % 256)};
   memcpy(&beaconPacket[10], mac, 6);
   memcpy(&beaconPacket[16], mac, 6);
 
@@ -215,42 +208,7 @@ void sendBeaconSSID(const char* ssid, int channel, int index) {
   esp_wifi_80211_tx(WIFI_IF_AP, beaconPacket, pos, true);
 }
 
-void handleRoot() {
-  String html = "<html><head><meta name='viewport' content='width=device-width, initial-scale=1.0'><title>Free Wi-Fi</title>";
-  html += "<style>body{background:#000;color:#fff;text-align:center;font-family:sans-serif;padding:20px;}";
-  html += "h1{color:#ff3333;margin-top:20px;}p{font-size:18px;color:#ccc;}</style></head><body>";
-  html += "<h1>Welcome to Free Wi-Fi!</h1>";
-  html += "<p>Gorilla says Hello!</p>";
-  html += "<div style='background:#111; border: 2px solid #555; padding:15px; border-radius:10px; display:inline-block; margin-top:15px;'>";
-  html += "<pre style='font-family:monospace; font-size:10px; color:#00ff00; line-height:1.1; text-align:left;'>";
-  html += "     .-&quot;&quot;&quot;&quot;&quot;-.     \n";
-  html += "   .&apos;  __  __  &apos;.   \n";
-  html += "  /   (o)  (o)   \\  \n";
-  html += "  |     _.._     |  \n";
-  html += "  |   .&apos;    &apos;.   |  \n";
-  html += "  \\   &apos;-====-&apos;   /  \n";
-  html += "   &apos;. _       _.&apos;   \n";
-  html += "      `&quot;&quot;&quot;&quot;&quot;&quot;`      \n";
-  html += "     /|  ||  |\\     \n";
-  html += "    / |  ||  | \\    \n";
-  html += "   (  |  ||  |  )   \n";
-  html += "      |  ||  |      \n";
-  html += "      |  ||  |      \n";
-  html += "      /  ||  \\      \n";
-  html += "     (   ||   )     \n";
-  html += "         ||         \n";
-  html += "        (  )        \n";
-  html += "</pre></div>";
-  html += "<p style='margin-top:15px; font-size:14px; color:#888;'>No Internet Available. Just a Prank!</p>";
-  html += "</body></html>";
-  server.send(200, "text/html", html);
-}
-
 // ===== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ UI =====
-void resetActivity() {
-  lastActivityTime = millis();
-}
-
 void drawBootSplash() {
   int w = M5.Display.width();
   int h = M5.Display.height();
@@ -408,7 +366,6 @@ void sendACOffSingle(int idx) {
     case 6: { IRToshibaAC ac(kIrLedPin); ac.begin(); ac.off(); ac.send(); break; }
     case 7: { IRMideaAC ac(kIrLedPin); ac.begin(); ac.off(); ac.send(); break; }
     case 8: {
-      // ИСПРАВЛЕНИЕ ДЛЯ FUJITSU: модель ARRAH2E + прямая посылка
       IRFujitsuAC ac(kIrLedPin);
       ac.begin();
       ac.setModel(ARRAH2E);
@@ -516,54 +473,22 @@ void stopBle() {
   if (pAdvertising) pAdvertising->stop();
 }
 
+// ===== ВСПОМОГАТЕЛЬНАЯ ДЛЯ СПИСКА КОЛИЧЕСТВА WI-FI =====
+const char* getWifiCountLabel(int idx) {
+  static char buf[16];
+  snprintf(buf, sizeof(buf), "%d Hotspots", WIFI_COUNTS[idx]);
+  return buf;
+}
+
 // ===== ОТРИСОВКА ЭКРАНОВ =====
 void drawUI() {
   int w = M5.Display.width();
-  int h = M5.Display.height();
   M5.Display.fillScreen(COL_BG);
 
-  if (state == SCREEN_SAVER) {
-    M5.Display.fillScreen(0x0000);
-    int cx = w / 2;
-    int cy = h / 2 - 5;
-
-    uint16_t flashColors[] = {0xFFFF, 0xFFE0, 0x07FF, 0x055F, 0x02B3, 0x3DDF};
-    uint16_t col = flashColors[saverFrame % 6];
-
-    if (saverFrame % 2 == 0) {
-      M5.Display.fillScreen(0x0842);
-    }
-
-    for (int r = 26; r > 18; r -= 2) {
-      M5.Display.drawCircle(cx, cy, r, col);
-    }
-
-    M5.Display.fillTriangle(cx - 3, cy - 25, cx + 10, cy - 25, cx - 4, cy + 2, col);
-    M5.Display.fillTriangle(cx - 4, cy + 2,  cx + 12, cy - 2,  cx - 12, cy + 28, col);
-    M5.Display.fillTriangle(cx - 12, cy + 28, cx + 2, cy + 4, cx - 3, cy + 2, col);
-
-    if (saverFrame % 3 == 0) {
-      M5.Display.drawLine(cx - 4, cy + 2, cx - 22, cy + 12, 0x3DDF);
-      M5.Display.drawLine(cx - 22, cy + 12, cx - 28, cy + 22, 0xFFFF);
-    } else if (saverFrame % 3 == 1) {
-      M5.Display.drawLine(cx + 6, cy - 10, cx + 24, cy - 2, 0x3DDF);
-      M5.Display.drawLine(cx + 24, cy - 2, cx + 32, cy + 8, 0xFFFF);
-    }
-
-    M5.Display.setTextDatum(MC_DATUM);
-    M5.Display.setTextSize(2);
-    M5.Display.setTextColor(0xFFFF);
-    M5.Display.drawString("FLASH", cx, h - 22);
-
-    M5.Display.setTextSize(1);
-    M5.Display.setTextColor(COL_MUTED);
-    M5.Display.drawString("IDLE - PRESS BTN A TO WAKE", cx, h - 7);
-    M5.Display.setTextDatum(TL_DATUM);
-  }
-  else if (state == MENU_MAIN) {
+  if (state == MENU_MAIN) {
     drawHeader("MAIN");
     const char* items[3] = {"BLE", "IR", "WI-FI"};
-    const char* subs[3]  = {"Apple Spam", "TV/Proj/AC", "Pranks & Captive"};
+    const char* subs[3]  = {"Apple Spam", "TV/Proj/AC", "Wi-Fi Spam"};
 
     for (int i = 0; i < 3; i++) {
       int y = 28 + i * 26;
@@ -659,68 +584,29 @@ void drawUI() {
     M5.Display.setTextDatum(TL_DATUM);
     drawFooter("BtnA: Send  |  HoldB: Back");
   }
-  else if (state == MENU_WIFI) {
-    drawHeader("WI-FI");
-    const char* items[2] = {"Wi-Fi Spam", "Wi-Fi Img"};
-    const char* subs[2]  = {"20 Hotspots (1-20)", "Free Wi-Fi Portal"};
-
-    for (int i = 0; i < 2; i++) {
-      int y = 38 + i * 36;
-      bool active = (i == wifiIdx);
-      uint16_t bg = active ? COL_CARD_ACTIVE : COL_CARD;
-      uint16_t br = active ? COL_ACCENT : COL_BORDER;
-
-      M5.Display.fillRoundRect(10, y, w - 20, 28, 7, bg);
-      M5.Display.drawRoundRect(10, y, w - 20, 28, 7, br);
-      if (active) M5.Display.fillRoundRect(13, y + 5, 4, 18, 2, COL_ACCENT);
-
-      M5.Display.setTextDatum(ML_DATUM);
-      M5.Display.setTextSize(2);
-      M5.Display.setTextColor(active ? COL_TEXT : COL_MUTED, bg);
-      M5.Display.drawString(items[i], 24, y + 14);
-
-      M5.Display.setTextDatum(MR_DATUM);
-      M5.Display.setTextSize(1);
-      M5.Display.setTextColor(active ? COL_ACCENT_SOFT : COL_MUTED, bg);
-      M5.Display.drawString(subs[i], w - 18, y + 14);
-    }
-    M5.Display.setTextDatum(TL_DATUM);
-    drawFooter("BtnB: Move  A: OK  HoldB: Back");
+  else if (state == MENU_WIFI_COUNT) {
+    char pos[16];
+    snprintf(pos, sizeof(pos), "WIFI %d/%d", wifiCountIdx + 1, WIFI_COUNTS_LEN);
+    drawHeader(pos);
+    drawScrollList(WIFI_COUNTS_LEN, wifiCountIdx, getWifiCountLabel);
+    drawFooter("BtnB: Count  A: Start  HoldB: Back");
   }
   else if (state == SCREEN_WIFI_SPAM) {
+    int totalAPs = WIFI_COUNTS[wifiCountIdx];
     drawHeader("WI-FI SPAM");
     M5.Display.setTextDatum(MC_DATUM);
     M5.Display.setTextSize(2);
     M5.Display.setTextColor(COL_TEXT, COL_BG);
-    M5.Display.drawString("SPAMMING 20 APs", w / 2, 42);
+    char title[24];
+    snprintf(title, sizeof(title), "SPAMMING 1-%d", totalAPs);
+    M5.Display.drawString(title, w / 2, 42);
 
     M5.Display.fillRoundRect(14, 62, w - 28, 36, 8, wifiActive ? COL_ACCENT : COL_CARD);
     M5.Display.drawRoundRect(14, 62, w - 28, 36, 8, COL_ACCENT_SOFT);
     M5.Display.setTextColor(wifiActive ? COL_BG : COL_TEXT, wifiActive ? COL_ACCENT : COL_CARD);
-    M5.Display.drawString(wifiActive ? "ACTIVE (1-20)" : "STOPPED", w / 2, 80);
+    M5.Display.drawString(wifiActive ? "ACTIVE" : "STOPPED", w / 2, 80);
     M5.Display.setTextDatum(TL_DATUM);
-    drawFooter("BtnA: Start/Stop | HoldB: Back");
-  }
-  else if (state == SCREEN_WIFI_IMG) {
-    drawHeader("WI-FI IMAGE");
-    M5.Display.setTextDatum(MC_DATUM);
-    M5.Display.setTextSize(1);
-    M5.Display.setTextColor(COL_TEXT, COL_BG);
-    M5.Display.drawString("AP: Free Wi-Fi (IP: 192.168.4.1)", w / 2, 36);
-
-    M5.Display.fillRoundRect(14, 52, w - 28, 46, 8, wifiActive ? COL_ACCENT : COL_CARD);
-    M5.Display.drawRoundRect(14, 52, w - 28, 46, 8, COL_ACCENT_SOFT);
-    M5.Display.setTextColor(wifiActive ? COL_BG : COL_TEXT, wifiActive ? COL_ACCENT : COL_CARD);
-    if (wifiActive) {
-      M5.Display.drawString("PORTAL RUNNING", w / 2, 65);
-      M5.Display.setTextSize(1);
-      M5.Display.setTextColor(COL_OK);
-      M5.Display.drawString("Gorilla Page Ready", w / 2, 84);
-    } else {
-      M5.Display.drawString("STOPPED", w / 2, 75);
-    }
-    M5.Display.setTextDatum(TL_DATUM);
-    drawFooter("BtnA: Start/Stop | HoldB: Back");
+    drawFooter("BtnA: Stop  |  HoldB: Back");
   }
 }
 
@@ -735,7 +621,6 @@ void setup() {
   BLEDevice::init("Flash");
   pAdvertising = BLEDevice::getAdvertising();
 
-  resetActivity();
   drawBootSplash();
   drawUI();
 }
@@ -743,54 +628,23 @@ void setup() {
 void loop() {
   M5.update();
 
-  // Логика заставки: если ничего не происходит 5 секунд
-  if (state != SCREEN_SAVER && (millis() - lastActivityTime > 5000)) {
-    stopBle();
-    if (wifiActive) {
-      WiFi.softAPdisconnect(true);
-      wifiActive = false;
-    }
-    state = SCREEN_SAVER;
-    saverFrame = 0;
-    lastSaverAnim = millis();
-    drawUI();
-  }
-
-  // Анимация заставки
-  if (state == SCREEN_SAVER) {
-    if (millis() - lastSaverAnim > 120) {
-      lastSaverAnim = millis();
-      saverFrame++;
-      drawUI();
-    }
-
-    if (M5.BtnA.wasPressed() || M5.BtnB.wasPressed()) {
-      resetActivity();
-      state = MENU_MAIN;
-      drawUI();
-      delay(150);
-    }
-    return;
-  }
-
   // Удержание боковой кнопки (BtnB) — назад
   if (M5.BtnB.pressedFor(700)) {
-    resetActivity();
     if (state == SCREEN_BLE_RUN) {
       stopBle();
       state = MENU_BLE;
-    } else if (state == MENU_BLE || state == MENU_IR_CAT || state == MENU_WIFI) {
+    } else if (state == MENU_BLE || state == MENU_IR_CAT || state == MENU_WIFI_COUNT) {
       state = MENU_MAIN;
     } else if (state == MENU_IR_BRAND) {
       state = MENU_IR_CAT;
     } else if (state == SCREEN_IR_READY) {
       state = MENU_IR_BRAND;
-    } else if (state == SCREEN_WIFI_SPAM || state == SCREEN_WIFI_IMG) {
+    } else if (state == SCREEN_WIFI_SPAM) {
       if (wifiActive) {
         WiFi.softAPdisconnect(true);
         wifiActive = false;
       }
-      state = MENU_WIFI;
+      state = MENU_WIFI_COUNT;
     }
     drawUI();
     while (M5.BtnB.isPressed()) { M5.update(); delay(10); }
@@ -799,22 +653,20 @@ void loop() {
 
   // Короткое нажатие боковой кнопки (BtnB) — листание
   if (M5.BtnB.wasClicked()) {
-    resetActivity();
-    if (state == MENU_MAIN)          mainIdx = (mainIdx + 1) % 3;
-    else if (state == MENU_BLE)      bleIdx = (bleIdx + 1) % BLE_COUNT;
-    else if (state == MENU_IR_CAT)   irCatIdx = (irCatIdx + 1) % 3;
-    else if (state == MENU_IR_BRAND) irBrandIdx = (irBrandIdx + 1) % getIrBrandCount();
-    else if (state == MENU_WIFI)     wifiIdx = (wifiIdx + 1) % 2;
+    if (state == MENU_MAIN)            mainIdx = (mainIdx + 1) % 3;
+    else if (state == MENU_BLE)        bleIdx = (bleIdx + 1) % BLE_COUNT;
+    else if (state == MENU_IR_CAT)     irCatIdx = (irCatIdx + 1) % 3;
+    else if (state == MENU_IR_BRAND)   irBrandIdx = (irBrandIdx + 1) % getIrBrandCount();
+    else if (state == MENU_WIFI_COUNT) wifiCountIdx = (wifiCountIdx + 1) % WIFI_COUNTS_LEN;
     drawUI();
   }
 
   // Главная лицевая кнопка (BtnA) — выбор / действие
   if (M5.BtnA.wasPressed()) {
-    resetActivity();
     if (state == MENU_MAIN) {
       if (mainIdx == 0) state = MENU_BLE;
       else if (mainIdx == 1) state = MENU_IR_CAT;
-      else if (mainIdx == 2) state = MENU_WIFI;
+      else if (mainIdx == 2) state = MENU_WIFI_COUNT;
       drawUI();
     } else if (state == MENU_BLE) {
       bleActive = true;
@@ -836,37 +688,17 @@ void loop() {
     } else if (state == SCREEN_IR_READY) {
       sendPowerOff();
       drawUI();
-    } else if (state == MENU_WIFI) {
-      if (wifiIdx == 0) {
-        state = SCREEN_WIFI_SPAM;
-      } else {
-        state = SCREEN_WIFI_IMG;
-      }
-      wifiActive = false;
+    } else if (state == MENU_WIFI_COUNT) {
+      wifiActive = true;
+      currentSpamSSID = 1;
+      WiFi.mode(WIFI_AP);
+      WiFi.softAP("1", NULL, 1);
+      state = SCREEN_WIFI_SPAM;
       drawUI();
     } else if (state == SCREEN_WIFI_SPAM) {
-      wifiActive = !wifiActive;
-      if (wifiActive) {
-        WiFi.mode(WIFI_AP);
-        WiFi.softAP("Wi-Fi Spam Tool", NULL, 1);
-      } else {
-        WiFi.softAPdisconnect(true);
-      }
-      drawUI();
-    } else if (state == SCREEN_WIFI_IMG) {
-      wifiActive = !wifiActive;
-      if (wifiActive) {
-        WiFi.mode(WIFI_AP);
-        WiFi.softAP("Free Wi-Fi", NULL, 1);
-        dnsServer.start(53, "*", IPAddress(192, 168, 4, 1));
-        server.on("/", handleRoot);
-        server.onNotFound(handleRoot);
-        server.begin();
-      } else {
-        dnsServer.stop();
-        server.stop();
-        WiFi.softAPdisconnect(true);
-      }
+      wifiActive = false;
+      WiFi.softAPdisconnect(true);
+      state = MENU_WIFI_COUNT;
       drawUI();
     }
   }
@@ -880,21 +712,16 @@ void loop() {
     }
   }
 
-  // Фоновый спам Wi-Fi 20 хотспотов
+  // Фоновый спам Wi-Fi (просто цифры от 1 до выбранного количества)
   if (state == SCREEN_WIFI_SPAM && wifiActive) {
     if (millis() - lastWifiSpamTime > 15) {
       lastWifiSpamTime = millis();
-      char ssid[32];
-      snprintf(ssid, sizeof(ssid), "Free Wi-Fi %02d", currentSpamSSID);
+      int totalAPs = WIFI_COUNTS[wifiCountIdx];
+      char ssid[16];
+      snprintf(ssid, sizeof(ssid), "%d", currentSpamSSID);
       sendBeaconSSID(ssid, (currentSpamSSID % 13) + 1, currentSpamSSID);
-      currentSpamSSID = (currentSpamSSID % 20) + 1;
+      currentSpamSSID = (currentSpamSSID % totalAPs) + 1;
     }
-  }
-
-  // Обработка captive портала
-  if (state == SCREEN_WIFI_IMG && wifiActive) {
-    dnsServer.processNextRequest();
-    server.handleClient();
   }
 
   delay(15);
