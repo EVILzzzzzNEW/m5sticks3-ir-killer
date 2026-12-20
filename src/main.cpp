@@ -556,4 +556,40 @@ void loop() {
 
   // Главная лицевая кнопка (BtnA) — выбор / действие
   if (M5.BtnA.wasPressed()) {
-    if (stat
+    if (state == MENU_MAIN) {
+      state = (mainIdx == 0) ? MENU_BLE : MENU_IR_CAT;
+      drawUI();
+    } else if (state == MENU_BLE) {
+      bleActive = true;
+      bleSpamCursor = 0;
+      if (bleIdx < BLE_COUNT - 1) sendBlePacket(bleIdx);
+      state = SCREEN_BLE_RUN;
+      drawUI();
+    } else if (state == SCREEN_BLE_RUN) {
+      stopBle();
+      state = MENU_BLE;
+      drawUI();
+    } else if (state == MENU_IR_CAT) {
+      irBrandIdx = 0;
+      state = MENU_IR_BRAND;
+      drawUI();
+    } else if (state == MENU_IR_BRAND) {
+      state = SCREEN_IR_READY;
+      drawUI();
+    } else if (state == SCREEN_IR_READY) {
+      sendPowerOff();
+      drawUI();
+    }
+  }
+
+  // Фоновый спам ALL SPAM в режиме BLE
+  if (state == SCREEN_BLE_RUN && bleActive && bleIdx == BLE_COUNT - 1) {
+    if (millis() - lastBleSwitch > 250) {
+      lastBleSwitch = millis();
+      sendBlePacket(bleSpamCursor);
+      bleSpamCursor = (bleSpamCursor + 1) % (BLE_COUNT - 1);
+    }
+  }
+
+  delay(15);
+}
