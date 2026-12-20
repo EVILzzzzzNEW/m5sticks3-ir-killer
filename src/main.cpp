@@ -1,4 +1,5 @@
 #include <M5Unified.h>
+#include <string>
 
 // IR
 #include <IRremoteESP8266.h>
@@ -384,7 +385,7 @@ const char* getBleName(int idx) {
 void sendBlePacket(int idx) {
   if (!pAdvertising) return;
   BLEAdvertisementData advData;
-  String mfg;
+  std::string mfg;
   mfg += (char)0x4C; // Apple Company ID LSB
   mfg += (char)0x00; // Apple Company ID MSB
   for (int i = 0; i < BLE_DEVICES[idx].len; i++) {
@@ -556,5 +557,4 @@ void loop() {
   }
 
   // Главная лицевая кнопка (BtnA) — выбор / действие
-  if (M5.BtnA.wasPressed()) {
-    if (state == M
+  if (M5.BtnA.wasPressed(
