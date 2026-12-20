@@ -1,0 +1,27 @@
+name: Build M5StickS3 IR Killer
+on: [workflow_dispatch, push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install PlatformIO & esptool
+        run: pip install platformio esptool
+      - name: Build and Merge .bin
+        run: |
+          pio run
+          esptool.py --chip esp32s3 merge_bin -o merged.bin \
+            --flash_mode dio \
+            --flash_freq 80m \
+            --flash_size 8MB \
+            0x0 .pio/build/m5stack-stamps3/bootloader.bin \
+            0x8000 .pio/build/m5stack-stamps3/partitions.bin \
+            0x10000 .pio/build/m5stack-stamps3/firmware.bin
+      - name: Upload merged firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: m5sticks3-ir-merged
+          path: merged.bin
