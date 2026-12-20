@@ -414,8 +414,6 @@ void sendACOffSingle(int idx) {
       ac.setModel(ARRAH2E);
       ac.setPower(false);
       ac.send();
-      delay(50);
-      irsend.sendFujitsu(0x140C000000, 40);
       break;
     }
     default: break;
